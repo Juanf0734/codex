@@ -1,0 +1,338 @@
+{
+  "name": "SMEs Madrid - Exportar contactos",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ManualTrigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://datos.madrid.es/egob/catalogo/200284-0-directorio-unidades-economicas.json",
+        "responseFormat": "json"
+      },
+      "id": "MadridOpenData",
+      "name": "Madrid Open Data - Directorio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "const raw = items[0].json;\nconst records = raw.graph || raw['@graph'] || raw.result || raw.data || [];\n\nreturn records.map((record) => {\n  const name = record.title || record.nombre || record['dc:title'] || record.razon_social || record.name || 'Sin nombre';\n  const website = record.web || record.url || record['foaf:homepage'] || record.homepage || '';\n  const employeeCount = record.numero_empleados || record.empleados || record.employee_count || null;\n  const companySize = record.tamano_empresa || record['company:size'] || record.size || null;\n\n  return {\n    json: {\n      company_name: name,\n      website,\n      employee_count: employeeCount,\n      company_size: companySize,\n      raw_record: record\n    }\n  };\n});"
+      },
+      "id": "NormalizeRecords",
+      "name": "Normalizar empresas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "const isSME = (record) => {\n  const count = Number(record.employee_count);\n  if (!Number.isNaN(count)) return count > 0 && count <= 250;\n\n  const size = (record.company_size || '').toString().toLowerCase();\n  if (['micro', 'pequeña', 'pequena', 'small', 'mediana', 'medium'].some((tag) => size.includes(tag))) return true;\n\n  return true; // si no hay datos de tamaño, se mantiene\n};\n\nreturn items.filter((item) => isSME(item.json));"
+      },
+      "id": "FilterSME",
+      "name": "Filtrar pymes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "return items.map((item) => {\n  const url = item.json.website || '';\n  const domain = url\n    .replace('https://', '')\n    .replace('http://', '')\n    .split('/')[0]\n    .trim();\n\n  return {\n    json: {\n      ...item.json,\n      domain\n    }\n  };\n});"
+      },
+      "id": "ExtractDomain",
+      "name": "Extraer dominio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.domain}}",
+              "operation": "notEmpty"
+            }
+          ]
+        }
+      },
+      "id": "HasDomain",
+      "name": "¿Tiene dominio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{`https://api.hunter.io/v2/domain-search?domain=${$json.domain}&api_key=${$env.HUNTER_API_KEY}`}}",
+        "responseFormat": "json"
+      },
+      "id": "HunterLookup",
+      "name": "Hunter - Buscar contactos",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1680,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "return items.map((item) => {\n  const data = item.json.data || item.json;\n  const emails = data.emails || [];\n  const priority = (contact) => {\n    const title = (contact.position || '').toLowerCase();\n    const seniority = (contact.seniority || '').toLowerCase();\n    if (seniority === 'senior') return 1;\n    if (title.includes('director') || title.includes('ceo') || title.includes('manager') || title.includes('administr')) return 2;\n    return 3;\n  };\n\n  const sorted = emails.slice().sort((a, b) => priority(a) - priority(b));\n  const best = sorted[0] || {};\n\n  return {\n    json: {\n      ...item.json,\n      contact_name: best.first_name && best.last_name ? `${best.first_name} ${best.last_name}` : best.first_name || best.last_name || '',\n      contact_email: best.value || ''\n    }\n  };\n});"
+      },
+      "id": "PickContact",
+      "name": "Elegir contacto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "return items.map((item) => ({\n  json: {\n    company_name: item.json.company_name,\n    contact_name: item.json.contact_name || 'Sin contacto',\n    contact_email: item.json.contact_email || '',\n    source_domain: item.json.domain || ''\n  }\n}));"
+      },
+      "id": "OutputWithContact",
+      "name": "Preparar salida con contacto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "return items.map((item) => ({\n  json: {\n    company_name: item.json.company_name,\n    contact_name: 'Sin contacto (sin dominio)',\n    contact_email: '',\n    source_domain: ''\n  }\n}));"
+      },
+      "id": "OutputWithoutContact",
+      "name": "Preparar salida sin contacto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "passThrough"
+      },
+      "id": "MergeContacts",
+      "name": "Unir salidas",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toFile",
+        "fileFormat": "csv",
+        "options": {
+          "fileName": "pymes_madrid.csv"
+        }
+      },
+      "id": "Spreadsheet",
+      "name": "Generar CSV",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fileName": "/files/pymes_madrid.csv",
+        "dataPropertyName": "data"
+      },
+      "id": "WriteFile",
+      "name": "Guardar archivo",
+      "type": "n8n-nodes-base.writeBinaryFile",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Madrid Open Data - Directorio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Madrid Open Data - Directorio": {
+      "main": [
+        [
+          {
+            "node": "Normalizar empresas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar empresas": {
+      "main": [
+        [
+          {
+            "node": "Filtrar pymes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtrar pymes": {
+      "main": [
+        [
+          {
+            "node": "Extraer dominio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraer dominio": {
+      "main": [
+        [
+          {
+            "node": "¿Tiene dominio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Tiene dominio?": {
+      "main": [
+        [
+          {
+            "node": "Hunter - Buscar contactos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar salida sin contacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hunter - Buscar contactos": {
+      "main": [
+        [
+          {
+            "node": "Elegir contacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Elegir contacto": {
+      "main": [
+        [
+          {
+            "node": "Preparar salida con contacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar salida con contacto": {
+      "main": [
+        [
+          {
+            "node": "Unir salidas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar salida sin contacto": {
+      "main": [
+        [
+          {
+            "node": "Unir salidas",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Unir salidas": {
+      "main": [
+        [
+          {
+            "node": "Generar CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar CSV": {
+      "main": [
+        [
+          {
+            "node": "Guardar archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
